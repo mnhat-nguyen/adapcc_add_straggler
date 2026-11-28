@@ -71,6 +71,12 @@ class AdapCC:
         cls.profile_freq = freq
 
     @classmethod
+    def set_injector(cls, injector):
+        """Wire a StragglerInjector into the allreduce hook (None to disable)."""
+        if cls.communicator is not None:
+            cls.communicator.injector = injector
+
+    @classmethod
     def clear(cls, prim):
         cls.communicator.exit_threads(prim)
         cls.communicator.clear()

@@ -98,6 +98,9 @@ class CudaCommu:
         self.current_step = 0
         self.local_hook_num = 0
 
+        # straggler injector — set via AdapCC.set_injector() after init
+        self.injector = None
+
         # used for controller backend
         self.bucket_info = []
         self.relay_buffer = []
@@ -408,17 +411,23 @@ class CudaCommu:
         
         if self.current_step == 0:
             # only one bucket
+            if self.injector is not None:
+                self.injector.inject()
             reduced_data = self.all_reduce(buffer, size, chunk_bytes, self.active_gpus)
         elif self.current_step == 1:
             # record bucket info
-            self.bucket_info.append((size, chunk_bytes))            
+            self.bucket_info.append((size, chunk_bytes))
             self.relay_buffer.append(
                 torch.ones(size, dtype=torch.float32).to(self.local_rank)
             )
+            if self.injector is not None:
+                self.injector.inject()
             reduced_data = self.all_reduce(buffer, size, chunk_bytes, self.active_gpus)
         else:
             # start relay
             if self.world_rank in self.active_gpus:
+                if self.injector is not None:
+                    self.injector.inject()
                 reduced_data = self.all_reduce(buffer, size, chunk_bytes, self.active_gpus)
             else:
                 if self.is_bsp:
