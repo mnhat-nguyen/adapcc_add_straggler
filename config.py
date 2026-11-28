@@ -58,14 +58,14 @@ class AdapCCConfig:
     sleep_prob_off:       float = field(default_factory=lambda: _env('SLEEP_PROB_OFF',       0.20))
     sleep_check_interval: int   = field(default_factory=lambda: _env('SLEEP_CHECK_INTERVAL', 10))
     sleep_start_after:    int   = field(default_factory=lambda: _env('SLEEP_START_AFTER',    15))
-    sleep_duration_ratio: float = field(default_factory=lambda: _env('SLEEP_DURATION_RATIO', 0.5))
+    sleep_duration_ratio: float = field(default_factory=lambda: _env('SLEEP_DURATION_RATIO', 0.7))
     sleep_seed:           int   = field(default_factory=lambda: _env('SLEEP_SEED',           42))
 
     # ── TC bandwidth control ──────────────────────────────────────────────────
     tc_interface:        str   = field(default_factory=lambda: _env('TC_INTERFACE',     'enp8s0'))
     throttle_dst_ip:     str   = field(default_factory=lambda: _env('THROTTLE_DST_IP', ''))
     tc_bandwidth_max:    str   = field(default_factory=lambda: _env('TC_BANDWIDTH_MAX', '1000mbit'))
-    tc_bandwidth_ratios: tuple = (0.25, 0.05)
+    tc_bandwidth_ratios: tuple = (0.2, 0.035)
 
     # ── Computation straggler simulation (CompSleepInjector) ──────────────────
     comp_inject_sleep:         bool  = field(default_factory=lambda: _env('COMP_INJECT_SLEEP',         True))
