@@ -22,7 +22,11 @@ from proto.rpc_server import Coordinator
 from proto.protobuf import coordinator_pb2, coordinator_pb2_grpc
 from queue import Queue
 sys.path.append(os.path.join(os.path.dirname(__file__), './gurobi'))
-from synthesizer import *
+try:
+    from synthesizer import *
+    _HAS_GUROBI = True
+except (ImportError, Exception):
+    _HAS_GUROBI = False
 
 # supported primitives
 ALLREDUCE = 0
@@ -74,7 +78,7 @@ class CudaCommu:
         self.synthesizer = Synthesizer(
             strategy_file=self.args.strategy_file,
             ip_table=self.ip_table
-        )
+        ) if _HAS_GUROBI else None
         self.chunk_bytes = None
 
         # we only launch the coordinator on rank 0 worker
