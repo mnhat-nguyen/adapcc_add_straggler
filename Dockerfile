@@ -8,10 +8,11 @@
 # Build:
 #   docker build -t adapcc_cifar10:latest .
 #
-# Run on each node:
+# Run on each node (substitute NODE_RANK and MASTER_ADDR):
 #   docker run --gpus all --network host --cap-add NET_ADMIN \
 #       -e NODE_RANK=0 \
 #       -e MASTER_ADDR=192.168.0.11 \
+#       -e MASTER_PORT=20015 \
 #       -e MODE=straggler \
 #       -v /path/to/data:/app/data_cache \
 #       -v /path/to/results:/app/results \
