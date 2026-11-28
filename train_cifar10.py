@@ -45,7 +45,7 @@ def _make_allreduce_hook(injector):
         buf = bucket.buffer()
         fut = dist.all_reduce(buf, op=dist.ReduceOp.SUM, async_op=True).get_future()
         def div(fut):
-            return [fut.value()[0].div_(dist.get_world_size())]
+            return fut.value()[0].div_(dist.get_world_size())
         return fut.then(div)
     return hook
 
