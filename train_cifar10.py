@@ -38,14 +38,20 @@ from comp_sleep_injector import CompSleepInjector
 # Per-bucket comm hook: calls injector.inject() then standard NCCL all-reduce
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _make_allreduce_hook(injector):
+def _make_allreduce_hook(injector, world_size):
+    # Ring all-reduce with world_size nodes has (world_size-1)*2 hops per bucket
+    # (reduce-scatter + all-gather). Call inject() once per hop equivalent so
+    # the Markov chain toggles at the same rate as Tinker's per-hop injection.
+    n_hops = (world_size - 1) * 2
+
     def hook(state, bucket):
         if injector is not None:
-            injector.inject()
+            for _ in range(n_hops):
+                injector.inject()
         buf = bucket.buffer()
         fut = dist.all_reduce(buf, op=dist.ReduceOp.SUM, async_op=True).get_future()
         def div(fut):
-            return fut.value()[0].div_(dist.get_world_size())
+            return fut.value()[0].div_(world_size)
         return fut.then(div)
     return hook
 
@@ -245,7 +251,7 @@ def main(config: AdapCCConfig = None) -> None:
     model = get_model(config.model_name, config.dataset).to(device)
     if world_size > 1:
         model = DDP(model, device_ids=[local_rank])
-        model.register_comm_hook(state=None, hook=_make_allreduce_hook(injector))
+        model.register_comm_hook(state=None, hook=_make_allreduce_hook(injector, world_size))
         logger.info("Registered straggler allreduce comm hook")
 
     # ── Data ──────────────────────────────────────────────────────────────────
