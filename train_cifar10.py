@@ -1,23 +1,22 @@
 """
-train_cifar10.py  --  ResNet101 on CIFAR-10 with AdapCC + straggler injection
+train_cifar10.py  --  ResNet101 on CIFAR-10, standard NCCL DDP + straggler injection
 
-Communication:   AdapCC custom CUDA hook (cuda_allreduce_hook) with
-                 StragglerInjector (tc mode) called per bucket.
+Communication:   Standard PyTorch DDP (NCCL all-reduce) with a per-bucket
+                 comm hook that calls StragglerInjector (tc mode) before each
+                 bucket's all-reduce — same pattern as Tinker.
 Computation:     CompSleepInjector injected inside forward-pass timer.
 Metrics:         Tinker JSON schema written to config.results_dir/metrics.json.
 
-Launch (mpirun, bare-metal 4-node):
-    python launcher.py --num-process 4 --exec-file train_cifar10.py ...
-
-Launch (torchrun):
+Launch (run on each node):
     torchrun --nproc_per_node=1 --nnodes=4 --node_rank=N \
-             --master_addr=IP --master_port=20015 train_cifar10.py
+             --master_addr=192.168.0.11 --master_port=20015 \
+             --rdzv_backend=static --rdzv_endpoint=192.168.0.11:20015 \
+             train_cifar10.py
 """
 import os
 import sys
 import time
 import json
-import argparse
 import numpy as np
 
 import torch
@@ -33,16 +32,22 @@ from data                import get_dataloaders
 from utils               import get_logger
 from straggler_injector  import StragglerInjector
 from comp_sleep_injector import CompSleepInjector
-from adapcc              import AdapCC
 
 
-# ── rank resolution — works with both torchrun and mpirun ────────────────────
-LOCAL_RANK = int(os.environ.get('LOCAL_RANK',
-               os.environ.get('OMPI_COMM_WORLD_LOCAL_RANK', 0)))
-WORLD_SIZE = int(os.environ.get('WORLD_SIZE',
-               os.environ.get('OMPI_COMM_WORLD_SIZE', 1)))
-WORLD_RANK = int(os.environ.get('RANK',
-               os.environ.get('OMPI_COMM_WORLD_RANK', 0)))
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-bucket comm hook: calls injector.inject() then standard NCCL all-reduce
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _make_allreduce_hook(injector):
+    def hook(state, bucket):
+        if injector is not None:
+            injector.inject()
+        buf = bucket.buffer()
+        fut = dist.all_reduce(buf, op=dist.ReduceOp.SUM, async_op=True).get_future()
+        def div(fut):
+            return [fut.value()[0].div_(dist.get_world_size())]
+        return fut.then(div)
+    return hook
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -50,21 +55,12 @@ WORLD_RANK = int(os.environ.get('RANK',
 # ─────────────────────────────────────────────────────────────────────────────
 
 def train_step(
-    model,
-    inputs,
-    targets,
-    optimizer,
-    criterion,
-    device,
-    comp_injector=None,
-    batch_idx: int = 0,
-    last_x_t: float = 0.0,
+    model, inputs, targets, optimizer, criterion, device,
+    comp_injector=None, batch_idx=0, last_x_t=0.0,
 ):
     """
-    One full batch. x_t = forward-pass time (ms).
-
-    comp_injector sleeps INSIDE the forward timer so external observers see
-    the stall. The AdapCC hook's injector fires during loss.backward().
+    x_t = forward-pass time (ms), includes comp_injector sleep if active.
+    Straggler comm hook fires inside loss.backward() — after x_t timer.
     """
     optimizer.zero_grad()
 
@@ -75,12 +71,12 @@ def train_step(
         comp_injector.maybe_sleep(batch_idx, last_x_t)
 
     outputs = model(inputs)
-    loss = criterion(outputs, targets)
+    loss    = criterion(outputs, targets)
 
     torch.cuda.synchronize()
     x_t = (time.perf_counter() - t_start) * 1000.0  # ms
 
-    loss.backward()   # AdapCC hook fires here (tc injection per bucket)
+    loss.backward()   # comm hook fires here (tc injection per bucket)
     optimizer.step()
 
     return loss.item(), outputs, x_t
@@ -182,23 +178,24 @@ def main(config: AdapCCConfig = None) -> None:
     if config is None:
         config = AdapCCConfig()
 
-    rank       = WORLD_RANK
-    world_size = WORLD_SIZE
+    rank       = int(os.environ.get('RANK',       0))
+    world_size = int(os.environ.get('WORLD_SIZE', 1))
+    local_rank = int(os.environ.get('LOCAL_RANK', 0))
 
     if world_size > 1:
         dist.init_process_group(backend='nccl', rank=rank, world_size=world_size)
 
-    torch.cuda.set_device(LOCAL_RANK)
-    device = torch.device(f'cuda:{LOCAL_RANK}')
+    torch.cuda.set_device(local_rank)
+    device = torch.device(f'cuda:{local_rank}')
 
     logger = get_logger(rank, log_dir='./logs_cifar10')
     logger.info(
-        f"[AdapCC-CIFAR10] rank={rank}/{world_size} | "
+        f"[CIFAR10] rank={rank}/{world_size} | "
         f"model={config.model_name} dataset={config.dataset} "
         f"epochs={config.epochs} batch={config.batch_size} lr={config.lr}"
     )
 
-    # ── Communication straggler (StragglerInjector, tc mode) ─────────────────
+    # ── Communication straggler (tc mode) ────────────────────────────────────
     injector = None
     is_comm_target = (config.sleep_target_rank == -1
                       or rank == config.sleep_target_rank)
@@ -227,7 +224,7 @@ def main(config: AdapCCConfig = None) -> None:
             f"prob_on={config.sleep_prob_on} prob_off={config.sleep_prob_off}"
         )
 
-    # ── Computation straggler (CompSleepInjector) ─────────────────────────────
+    # ── Computation straggler (sleep) ─────────────────────────────────────────
     comp_injector = None
     comp_is_target = (config.comp_sleep_target_rank == -1
                       or rank == config.comp_sleep_target_rank)
@@ -244,30 +241,12 @@ def main(config: AdapCCConfig = None) -> None:
             f"prob_on={config.comp_sleep_prob_on} prob_off={config.comp_sleep_prob_off}"
         )
 
-    # ── AdapCC init ───────────────────────────────────────────────────────────
-    class _Args:
-        port            = config.socket_port
-        entry_point     = config.entry_point
-        strategy_file   = config.strategy_file
-        logical_graph   = config.logical_graph
-        parallel_degree = config.parallel_degree
-        profile_freq    = config.profile_freq
-
-    AdapCC.init(_Args(), LOCAL_RANK, rank, world_size)
-    AdapCC.setup(0)  # 0 = ALLREDUCE
-
-    # Wire the communication injector into the hook
-    AdapCC.set_injector(injector)
-
     # ── Model + DDP ───────────────────────────────────────────────────────────
     model = get_model(config.model_name, config.dataset).to(device)
     if world_size > 1:
-        model = DDP(model, device_ids=[LOCAL_RANK])
-        model.register_comm_hook(
-            state=None,
-            hook=AdapCC.communicator.cuda_allreduce_hook,
-        )
-        logger.info("Registered AdapCC cuda_allreduce_hook")
+        model = DDP(model, device_ids=[local_rank])
+        model.register_comm_hook(state=None, hook=_make_allreduce_hook(injector))
+        logger.info("Registered straggler allreduce comm hook")
 
     # ── Data ──────────────────────────────────────────────────────────────────
     train_loader, test_loader = get_dataloaders(config, rank, world_size)
@@ -283,7 +262,6 @@ def main(config: AdapCCConfig = None) -> None:
         momentum=config.momentum,
         weight_decay=config.weight_decay,
     )
-
     if config.scheduler == 'cosine':
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=config.epochs
@@ -293,7 +271,7 @@ def main(config: AdapCCConfig = None) -> None:
             optimizer, step_size=30, gamma=config.gamma
         )
 
-    # ── Metrics tracking ──────────────────────────────────────────────────────
+    # ── Metrics ───────────────────────────────────────────────────────────────
     os.makedirs(config.results_dir, exist_ok=True)
     metrics            = []
     cumulative_train_s = 0.0
@@ -302,10 +280,6 @@ def main(config: AdapCCConfig = None) -> None:
     for epoch in range(config.epochs):
         if world_size > 1:
             train_loader.sampler.set_epoch(epoch)
-
-        AdapCC.communicator.update_relay(step=epoch)
-        if epoch != 0 and epoch % config.profile_freq == 0:
-            AdapCC.reconstruct_topology(_Args(), 0)  # 0 = ALLREDUCE
 
         epoch_t0 = time.perf_counter()
         train_loss, train_acc, p50, p95, p99 = train_epoch(
@@ -341,11 +315,8 @@ def main(config: AdapCCConfig = None) -> None:
         )
 
         if rank == 0:
-            results_path = os.path.join(config.results_dir, 'metrics.json')
-            with open(results_path, 'w') as f:
+            with open(os.path.join(config.results_dir, 'metrics.json'), 'w') as f:
                 json.dump(metrics, f, indent=2)
-
-    AdapCC.clear(0)  # 0 = ALLREDUCE
 
     if world_size > 1:
         dist.destroy_process_group()

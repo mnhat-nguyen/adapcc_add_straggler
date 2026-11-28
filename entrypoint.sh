@@ -48,14 +48,6 @@ export TC_INTERFACE="${TC_INTERFACE:-enp8s0}"
 export RESULTS_DIR="/app/results/${MODE}"
 export LOG_INTERVAL="${LOG_INTERVAL:-20}"
 
-# ── AdapCC backend (no detect/profile in Docker — use pre-shipped strategy) ──
-export SOCKET_PORT="${SOCKET_PORT:-5000}"
-export ENTRY_POINT="${ENTRY_POINT:--1}"
-export STRATEGY_FILE="${STRATEGY_FILE:-./strategy/4.xml}"
-export LOGICAL_GRAPH="${LOGICAL_GRAPH:-./topology/logical_graph_4n.xml}"
-export PARALLEL_DEGREE="${PARALLEL_DEGREE:-4}"
-export PROFILE_FREQ="${PROFILE_FREQ:-500}"
-
 # ── Straggler config ──────────────────────────────────────────────────────────
 if [ "${MODE}" = "straggler" ]; then
     export INJECT_TC="${INJECT_TC:-1}"
@@ -76,17 +68,6 @@ else
     export INJECT_SLEEP=0
     export COMP_INJECT_SLEEP=0
 fi
-
-# ── Generate ip_table.txt ─────────────────────────────────────────────────────
-# entry_point=-1 (Docker default) only uses ip_table[0] for the gRPC
-# coordinator address (= MASTER_ADDR). Fill all 4 lines with MASTER_ADDR;
-# the scp-based dispatcher is not called in this mode.
-mkdir -p ./topology
-python3 -c "
-with open('./topology/ip_table.txt', 'w') as f:
-    for _ in range(4):
-        f.write('${MASTER_ADDR}\n')
-"
 
 echo "============================================================"
 echo " NODE_RANK   : ${NODE_RANK}"
