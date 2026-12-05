@@ -3,7 +3,7 @@ import os
 import sys
 
 
-def get_logger(rank: int, log_dir: str = './logs') -> logging.Logger:
+def get_logger(rank: int, log_dir: str = './logs', filename: str = None) -> logging.Logger:
     """
     Return a logger that:
       • writes to stdout  (all ranks)
@@ -29,11 +29,13 @@ def get_logger(rank: int, log_dir: str = './logs') -> logging.Logger:
     sh.setFormatter(fmt)
     logger.addHandler(sh)
 
-    # per-rank file handler
-    fh = logging.FileHandler(os.path.join(log_dir, f'rank{rank}.log'))
-    fh.setLevel(logging.DEBUG)
-    fh.setFormatter(fmt)
-    logger.addHandler(fh)
+    # file handler — rank 0 only
+    if rank == 0:
+        fname = filename or f'rank{rank}.log'
+        fh = logging.FileHandler(os.path.join(log_dir, fname))
+        fh.setLevel(logging.DEBUG)
+        fh.setFormatter(fmt)
+        logger.addHandler(fh)
 
     # Inject rank number into every record automatically
     old_factory = logging.getLogRecordFactory()
