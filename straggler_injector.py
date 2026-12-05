@@ -154,12 +154,19 @@ class StragglerInjector:
         _tc("class", "add", "dev", iface, "parent", "1:", "classid", "1:20",
             "htb", "rate", self._fast_rate)
         if self._throttle_dst_ip:
+            # specific next-hop IP: only throttle DDP ring traffic
             _tc("filter", "add", "dev", iface, "protocol", "ip", "parent", "1:0",
                 "prio", "1", "u32", "match", "ip", "dst",
                 f"{self._throttle_dst_ip}/32", "flowid", "1:20")
+        else:
+            # no dst IP configured: catch all IPv4 egress through the
+            # controllable class so _tc_set_slow/_tc_set_fast actually fire
+            _tc("filter", "add", "dev", iface, "protocol", "ip", "parent", "1:0",
+                "prio", "999", "u32", "match", "ip", "dst",
+                "0.0.0.0/0", "flowid", "1:20")
         print(
             f"[tc] setup: iface={iface} fast={self._fast_rate}"
-            f" dst_filter={self._throttle_dst_ip or '(none)'}",
+            f" dst_filter={self._throttle_dst_ip or '(all-ipv4)'}",
             file=sys.stderr,
         )
 

@@ -76,6 +76,19 @@ class AdapCCConfig:
     comp_sleep_duration_ratio: float = field(default_factory=lambda: _env('COMP_SLEEP_DURATION_RATIO', 0.9))
     comp_sleep_seed:           int   = field(default_factory=lambda: _env('COMP_SLEEP_SEED',           43))
 
+    # ── BERT / text models ────────────────────────────────────────────────────
+    tokenizer_name:  str   = field(default_factory=lambda: _env('TOKENIZER_NAME',  'bert-base-uncased'))
+    max_seq_length:  int   = field(default_factory=lambda: _env('MAX_SEQ_LENGTH',  384))
+    grad_clip:       float = field(default_factory=lambda: _env('GRAD_CLIP',       1.0))
+    warmup_ratio:    float = field(default_factory=lambda: _env('WARMUP_RATIO',    0.06))
+    eval_interval:   int   = field(default_factory=lambda: _env('EVAL_INTERVAL',   5))
+
+    # ── Computation detector (ComputationDetector) ────────────────────────────
+    comp_window_size: int   = field(default_factory=lambda: _env('COMP_WINDOW_SIZE', 30))
+    comp_n_min:       int   = field(default_factory=lambda: _env('COMP_N_MIN',       10))
+    comp_k:           float = field(default_factory=lambda: _env('COMP_K',           2.5))
+    comp_ewma_lambda: float = field(default_factory=lambda: _env('COMP_EWMA_LAMBDA', 0.1))
+
     # ── Logging / Results ─────────────────────────────────────────────────────
     log_interval: int = field(default_factory=lambda: _env('LOG_INTERVAL', 20))
     results_dir:  str = field(default_factory=lambda: _env('RESULTS_DIR',  './results'))
