@@ -27,7 +27,7 @@ echo "============================================================"
 # ── 1. ViT baseline (no straggler) ───────────────────────────────────────────
 # echo ""
 # echo ">>> [1/2] ViT-B/16 — BASELINE"
-# docker run --rm --gpus all --network host --cap-add NET_ADMIN \
+# docker run --rm --gpus all --network host --cap-add NET_ADMIN --shm-size=4g \
 #     -e NODE_RANK="${NODE_RANK}" \
 #     -e MASTER_ADDR="${MASTER_ADDR}" \
 #     -e MODE=baseline \
@@ -39,7 +39,7 @@ echo "============================================================"
 # ── 2. ViT straggler (tc + comp sleep) ───────────────────────────────────────
 echo ""
 echo ">>> [2/2] ViT-B/16 — STRAGGLER (tc + comp sleep, batch=128)"
-docker run --rm --gpus all --network host --cap-add NET_ADMIN \
+docker run --rm --gpus all --network host --cap-add NET_ADMIN --shm-size=4g \
     -e NODE_RANK="${NODE_RANK}" \
     -e MASTER_ADDR="${MASTER_ADDR}" \
     -e MODE=straggler \
