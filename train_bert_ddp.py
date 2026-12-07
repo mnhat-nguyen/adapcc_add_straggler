@@ -1,12 +1,10 @@
 """
 train_bert_ddp.py  --  BERT-base on SQuAD 1.1, standard NCCL DDP + straggler injection
 
-Same pattern as train_cifar10.py:
-  Communication straggler : StragglerInjector (tc) in per-bucket DDP comm hook
-                            (world_size-1)*2 inject() calls per bucket
-  Computation  straggler  : CompSleepInjector in forward-pass timer
-                            ComputationDetector sees inflated x_t → activates AMP
-  GSCM                    : keeps AMP/FP32 gradient magnitudes consistent
+Communication straggler : StragglerInjector (tc) in per-bucket DDP comm hook
+                          (world_size-1)*2 inject() calls per bucket
+Computation  straggler  : CompSleepInjector in forward-pass timer
+                          (no AMP response — AdapCC does not have AMP)
 
 Launch (run on each node):
     torchrun --nproc_per_node=1 --nnodes=4 --node_rank=N \
@@ -29,19 +27,16 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.distributed as dist
-from torch.amp import autocast
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config               import AdapCCConfig
-from models               import get_bert_model
-from data                 import get_text_dataloaders
-from utils                import get_logger
-from straggler_injector   import StragglerInjector
-from comp_sleep_injector  import CompSleepInjector
-from computation_detector import ComputationDetector
-from gscm                 import GSCM, GSCM_SCALE
+from config              import AdapCCConfig
+from models              import get_bert_model
+from data                import get_text_dataloaders
+from utils               import get_logger
+from straggler_injector  import StragglerInjector
+from comp_sleep_injector import CompSleepInjector
 
 _QA_DATASETS = {'squad', 'squad_v2'}
 
@@ -104,11 +99,9 @@ def _to_device(x, device):
 # Single training step
 # ─────────────────────────────────────────────────────────────────────────────
 
-def train_step(model, inputs, targets, optimizer, gscm,
-               amp_active, device, grad_clip=1.0,
+def train_step(model, inputs, targets, optimizer, device, grad_clip=1.0,
                comp_injector=None, batch_idx=0, last_x_t=0.0):
     optimizer.zero_grad()
-    global_scale = gscm.sync_scale(amp_active)
 
     torch.cuda.synchronize()
     t0 = time.perf_counter()
@@ -116,19 +109,13 @@ def train_step(model, inputs, targets, optimizer, gscm,
     if comp_injector is not None:
         comp_injector.maybe_sleep(batch_idx, last_x_t)
 
-    if amp_active:
-        with autocast('cuda'):
-            outputs = model(inputs)
-            loss    = outputs.loss
-    else:
-        outputs = model(inputs)
-        loss    = outputs.loss
+    outputs = model(inputs)
+    loss    = outputs.loss
 
     torch.cuda.synchronize()
     x_t = (time.perf_counter() - t0) * 1000.0
 
-    GSCM.scale_loss(loss, global_scale).backward()   # comm hook fires here
-    GSCM.unscale_gradients(model, global_scale)
+    loss.backward()   # comm hook fires here
     if grad_clip > 0:
         torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
     optimizer.step()
@@ -171,33 +158,31 @@ def evaluate_qa(model, val_loaders, device):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def train_epoch(model, loader, optimizer, scheduler, device,
-                epoch, config, logger, comp_detector, gscm,
+                epoch, config, logger,
                 val_loaders, iter_metrics, cumulative_s_start, global_iter_start,
                 injector=None, comp_injector=None, rank=0, iter_metrics_path=None):
 
     model.train()
     total_loss = correct = total = 0
     n_batches  = len(loader)
-    step_times = []
-    epoch_train_s      = 0.0
-    last_x_t           = 0.0
-    window_injected_steps = 0
+    step_times        = []
+    window_step_times = []
+    epoch_train_s       = 0.0
+    last_x_t            = 0.0
     window_comp_sleep_steps = 0
-    window_samples     = 0
-    window_time        = 0.0
+    window_samples      = 0
+    window_time         = 0.0
 
     for i, (inputs, targets) in enumerate(loader):
         inputs  = _to_device(inputs, device)
         targets = targets.to(device, non_blocking=True)
 
-        amp_active  = comp_detector.amp_flag
-        global_iter = global_iter_start + i + 1
+        global_iter   = global_iter_start + i + 1
         is_cold_start = (epoch == 0 and i == 0)
 
         t_step = time.perf_counter()
         loss_val, outputs, x_t = train_step(
-            model, inputs, targets, optimizer, gscm,
-            amp_active, device,
+            model, inputs, targets, optimizer, device,
             grad_clip=config.grad_clip,
             comp_injector=None if is_cold_start else comp_injector,
             batch_idx=i, last_x_t=last_x_t,
@@ -205,14 +190,13 @@ def train_epoch(model, loader, optimizer, scheduler, device,
         last_x_t      = x_t
         step_elapsed  = time.perf_counter() - t_step
         step_times.append(step_elapsed * 1000.0)
+        window_step_times.append(step_elapsed * 1000.0)
         epoch_train_s += step_elapsed
         window_samples += config.batch_size * dist.get_world_size() if dist.is_initialized() else config.batch_size
         window_time    += step_elapsed
 
         scheduler.step()
 
-        if injector is not None and injector.is_slow:
-            window_injected_steps += 1
         if comp_injector is not None and comp_injector.is_sleeping:
             window_comp_sleep_steps += 1
 
@@ -221,30 +205,33 @@ def train_epoch(model, loader, optimizer, scheduler, device,
         total   += targets.size(0)
         total_loss += loss_val
 
-        is_boundary = (i == 0) or (i == n_batches - 1)
-        if not is_boundary and not is_cold_start:
-            comp_detector.update(x_t)
-
         # Mid-epoch QA evaluation
         is_last = (i == n_batches - 1)
         if global_iter % config.eval_interval == 0 or is_last:
             curr_s = cumulative_s_start + epoch_train_s
             res    = evaluate_qa(model, val_loaders, device)
             tput   = round(window_samples / window_time, 2) if window_time > 0 else 0.0
+            w_p50, w_p95, w_p99 = np.percentile(window_step_times, [50, 95, 99]) \
+                if window_step_times else (0.0, 0.0, 0.0)
             rec    = {'iter': global_iter, 'epoch': epoch,
                       'cumulative_train_s': round(curr_s, 3),
-                      'throughput_sps': tput, **res}
+                      'throughput_sps': tput,
+                      'p50_ms': round(w_p50, 2),
+                      'p95_ms': round(w_p95, 2),
+                      'p99_ms': round(w_p99, 2),
+                      **res}
             iter_metrics.append(rec)
             if rank == 0 and iter_metrics_path:
                 with open(iter_metrics_path, 'w') as f:
                     json.dump(iter_metrics, f, indent=2)
-            window_samples = window_time = 0.0
+            window_samples    = 0
+            window_time       = 0.0
+            window_step_times = []
             logger.info(f"  [eval] iter={global_iter}  "
                         + '  '.join(f"{k}={v:.2f}%" for k, v in res.items())
                         + f"  tput={tput:.1f}sps  cumul={curr_s:.1f}s")
 
         if i % config.log_interval == 0:
-            amp_suf  = f" | AMP {'ON ' if amp_active else 'OFF'}"
             tc_suf   = ""
             if injector is not None and injector.inject_tc:
                 rate  = injector._slow_rate if injector.is_slow else injector._fast_rate
@@ -255,8 +242,7 @@ def train_epoch(model, loader, optimizer, scheduler, device,
                 comp_suf = f" | comp-sleep: {window_comp_sleep_steps}/{config.log_interval} steps"
             logger.info(f"Epoch {epoch:>3d} | Batch {i:>4d}/{n_batches} | "
                         f"Loss {loss_val:.4f} | X_t {x_t:>7.1f}ms"
-                        f"{amp_suf}{tc_suf}{comp_suf}")
-            window_injected_steps = 0
+                        f"{tc_suf}{comp_suf}")
             window_comp_sleep_steps = 0
 
     p50, p95, p99 = np.percentile(step_times, [50, 95, 99])
@@ -339,13 +325,6 @@ def main():
         )
         logger.info(f"[straggler] COMP sleep ENABLED on rank {rank}")
 
-    # ── ComputationDetector + GSCM ────────────────────────────────────────────
-    comp_detector = ComputationDetector(
-        window_size=config.comp_window_size, n_min=config.comp_n_min,
-        k=config.comp_k, ewma_lambda=config.comp_ewma_lambda,
-    )
-    gscm = GSCM(device)
-
     # ── Model + DDP ───────────────────────────────────────────────────────────
     model = get_bert_model(config.model_name, config.dataset).to(device)
     if world_size > 1:
@@ -389,7 +368,7 @@ def main():
 
         train_loss, train_acc, p50, p95, p99, epoch_s = train_epoch(
             model, train_loader, optimizer, scheduler, device,
-            epoch, config, logger, comp_detector, gscm,
+            epoch, config, logger,
             val_loaders=val_loaders,
             iter_metrics=iter_metrics,
             cumulative_s_start=cumulative_s,

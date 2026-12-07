@@ -1,14 +1,12 @@
 """
 train_vit_ddp.py  --  ViT-B/16 on Tiny ImageNet, standard NCCL DDP + straggler injection
 
-Same pattern as train_bert_ddp.py:
-  Communication straggler : StragglerInjector (tc) in per-bucket DDP comm hook
-                            (world_size-1)*2 inject() calls per bucket
-  Computation  straggler  : CompSleepInjector in forward-pass timer
-                            ComputationDetector sees inflated x_t → activates AMP
-  GSCM                    : keeps AMP/FP32 gradient magnitudes consistent
+Communication straggler : StragglerInjector (tc) in per-bucket DDP comm hook
+                          (world_size-1)*2 inject() calls per bucket
+Computation  straggler  : CompSleepInjector in forward-pass timer
+                          (no AMP response — AdapCC does not have AMP)
 
-Tinker setup: vit_b_16, tiny_imagenet, epochs=2, batch=64, lr=2e-5, AdamW+linear warmup
+Config defaults: vit_b_16, tiny_imagenet, epochs=2, batch=64, lr=2e-5
 
 Launch (run on each node):
     torchrun --nproc_per_node=1 --nnodes=4 --node_rank=N \
@@ -28,23 +26,20 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.distributed as dist
-from torch.amp import autocast
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config               import AdapCCConfig
-from models               import get_model
-from data                 import get_vit_dataloaders
-from utils                import get_logger
-from straggler_injector   import StragglerInjector
-from comp_sleep_injector  import CompSleepInjector
-from computation_detector import ComputationDetector
-from gscm                 import GSCM, GSCM_SCALE
+from config              import AdapCCConfig
+from models              import get_model
+from data                import get_vit_dataloaders
+from utils               import get_logger
+from straggler_injector  import StragglerInjector
+from comp_sleep_injector import CompSleepInjector
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Per-bucket comm hook — same as train_bert_ddp.py
+# Per-bucket comm hook
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _make_allreduce_hook(injector, world_size):
@@ -62,14 +57,12 @@ def _make_allreduce_hook(injector, world_size):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Single training step
+# Single training step — plain FP32, no AMP
 # ─────────────────────────────────────────────────────────────────────────────
 
-def train_step(model, inputs, targets, optimizer, criterion, gscm,
-               amp_active, device, grad_clip=1.0,
-               comp_injector=None, batch_idx=0, last_x_t=0.0):
+def train_step(model, inputs, targets, optimizer, criterion, device,
+               grad_clip=1.0, comp_injector=None, batch_idx=0, last_x_t=0.0):
     optimizer.zero_grad()
-    global_scale = gscm.sync_scale(amp_active)
 
     torch.cuda.synchronize()
     t0 = time.perf_counter()
@@ -77,19 +70,13 @@ def train_step(model, inputs, targets, optimizer, criterion, gscm,
     if comp_injector is not None:
         comp_injector.maybe_sleep(batch_idx, last_x_t)
 
-    if amp_active:
-        with autocast('cuda'):
-            outputs = model(inputs)
-            loss    = criterion(outputs, targets)
-    else:
-        outputs = model(inputs)
-        loss    = criterion(outputs, targets)
+    outputs = model(inputs)
+    loss    = criterion(outputs, targets)
 
     torch.cuda.synchronize()
     x_t = (time.perf_counter() - t0) * 1000.0
 
-    GSCM.scale_loss(loss, global_scale).backward()   # comm hook fires here
-    GSCM.unscale_gradients(model, global_scale)
+    loss.backward()   # comm hook fires here
     if grad_clip > 0:
         torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
     optimizer.step()
@@ -125,7 +112,7 @@ def evaluate(model, val_loaders, criterion, device):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def train_epoch(model, loader, optimizer, scheduler, criterion, device,
-                epoch, config, logger, comp_detector, gscm,
+                epoch, config, logger,
                 val_loaders, iter_metrics, cumulative_s_start, global_iter_start,
                 injector=None, comp_injector=None, rank=0,
                 iter_metrics_path=None, world_size=1):
@@ -133,27 +120,24 @@ def train_epoch(model, loader, optimizer, scheduler, criterion, device,
     model.train()
     total_loss = correct = total = 0
     n_batches  = len(loader)
-    step_times       = []
+    step_times        = []
     window_step_times = []
-    epoch_train_s      = 0.0
-    last_x_t           = 0.0
-    window_injected_steps   = 0
+    epoch_train_s       = 0.0
+    last_x_t            = 0.0
     window_comp_sleep_steps = 0
-    window_samples     = 0
-    window_time        = 0.0
+    window_samples      = 0
+    window_time         = 0.0
 
     for i, (inputs, targets) in enumerate(loader):
         inputs  = inputs.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
 
-        amp_active  = comp_detector.amp_flag
-        global_iter = global_iter_start + i + 1
+        global_iter   = global_iter_start + i + 1
         is_cold_start = (epoch == 0 and i == 0)
 
         t_step = time.perf_counter()
         loss_val, outputs, x_t = train_step(
-            model, inputs, targets, optimizer, criterion, gscm,
-            amp_active, device,
+            model, inputs, targets, optimizer, criterion, device,
             grad_clip=config.grad_clip,
             comp_injector=None if is_cold_start else comp_injector,
             batch_idx=i, last_x_t=last_x_t,
@@ -168,8 +152,6 @@ def train_epoch(model, loader, optimizer, scheduler, criterion, device,
 
         scheduler.step()
 
-        if injector is not None and injector.is_slow:
-            window_injected_steps += 1
         if comp_injector is not None and comp_injector.is_sleeping:
             window_comp_sleep_steps += 1
 
@@ -177,10 +159,6 @@ def train_epoch(model, loader, optimizer, scheduler, criterion, device,
         correct += pred.eq(targets).sum().item()
         total   += targets.size(0)
         total_loss += loss_val
-
-        is_boundary = (i == 0) or (i == n_batches - 1)
-        if not is_boundary and not is_cold_start:
-            comp_detector.update(x_t)
 
         # Mid-epoch evaluation every eval_interval steps
         is_last = (i == n_batches - 1)
@@ -213,7 +191,6 @@ def train_epoch(model, loader, optimizer, scheduler, criterion, device,
                         f"tput={tput:.1f}sps  P50={w_p50:.1f}ms P99={w_p99:.1f}ms")
 
         if i % config.log_interval == 0:
-            amp_suf  = f" | AMP {'ON ' if amp_active else 'OFF'}"
             tc_suf   = ""
             if injector is not None and injector.inject_tc:
                 rate  = injector._slow_rate if injector.is_slow else injector._fast_rate
@@ -224,8 +201,7 @@ def train_epoch(model, loader, optimizer, scheduler, criterion, device,
                 comp_suf = f" | comp-sleep: {window_comp_sleep_steps}/{config.log_interval} steps"
             logger.info(f"Epoch {epoch:>3d} | Batch {i:>4d}/{n_batches} | "
                         f"Loss {loss_val:.4f} | X_t {x_t:>7.1f}ms"
-                        f"{amp_suf}{tc_suf}{comp_suf}")
-            window_injected_steps   = 0
+                        f"{tc_suf}{comp_suf}")
             window_comp_sleep_steps = 0
 
     p50, p95, p99 = np.percentile(step_times, [50, 95, 99])
@@ -302,13 +278,6 @@ def main():
         )
         logger.info(f"[straggler] COMP sleep ENABLED on rank {rank}")
 
-    # ── ComputationDetector + GSCM ────────────────────────────────────────────
-    comp_detector = ComputationDetector(
-        window_size=config.comp_window_size, n_min=config.comp_n_min,
-        k=config.comp_k, ewma_lambda=config.comp_ewma_lambda,
-    )
-    gscm = GSCM(device)
-
     # ── Model + DDP ───────────────────────────────────────────────────────────
     model = get_model(config.model_name, config.dataset).to(device)
     if world_size > 1:
@@ -323,7 +292,7 @@ def main():
     train_loader, val_loaders = get_vit_dataloaders(config, rank, world_size)
     logger.info(f"Train batches: {len(train_loader)}  Val: {list(val_loaders.keys())}")
 
-    # ── AdamW + linear warmup (same as Tinker ViT setup) ─────────────────────
+    # ── AdamW + linear warmup ─────────────────────────────────────────────────
     from transformers import get_linear_schedule_with_warmup
     criterion    = nn.CrossEntropyLoss()
     optimizer    = torch.optim.AdamW(
@@ -353,7 +322,7 @@ def main():
 
         train_loss, train_acc, p50, p95, p99, epoch_s = train_epoch(
             model, train_loader, optimizer, scheduler, criterion, device,
-            epoch, config, logger, comp_detector, gscm,
+            epoch, config, logger,
             val_loaders=val_loaders,
             iter_metrics=iter_metrics,
             cumulative_s_start=cumulative_s,
