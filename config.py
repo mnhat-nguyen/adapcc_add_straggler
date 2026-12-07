@@ -41,7 +41,7 @@ class AdapCCConfig:
 
     # ── Training ──────────────────────────────────────────────────────────────
     epochs:       int   = field(default_factory=lambda: _env('EPOCHS',       2))
-    batch_size:   int   = field(default_factory=lambda: _env('BATCH_SIZE',   64))
+    batch_size:   int   = field(default_factory=lambda: _env('BATCH_SIZE',   32))
     lr:           float = field(default_factory=lambda: _env('LR',           2e-5))
     momentum:     float = field(default_factory=lambda: _env('MOMENTUM',     0.9))
     weight_decay: float = field(default_factory=lambda: _env('WEIGHT_DECAY', 1e-2))
@@ -65,7 +65,7 @@ class AdapCCConfig:
     tc_interface:        str   = field(default_factory=lambda: _env('TC_INTERFACE',     'enp8s0'))
     throttle_dst_ip:     str   = field(default_factory=lambda: _env('THROTTLE_DST_IP', ''))
     tc_bandwidth_max:    str   = field(default_factory=lambda: _env('TC_BANDWIDTH_MAX', '1000mbit'))
-    tc_bandwidth_ratios: tuple = (0.4, 0.06)
+    tc_bandwidth_ratios: tuple = (0.5, 0.06)
 
     # ── Computation straggler simulation (CompSleepInjector) ──────────────────
     comp_inject_sleep:         bool  = field(default_factory=lambda: _env('COMP_INJECT_SLEEP',         True))

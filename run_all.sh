@@ -17,10 +17,6 @@ set -euo pipefail
 
 DATA_DIR="${DATA_DIR:-/home/dnclab/data_cache}"
 RESULTS_DIR="${RESULTS_DIR:-/home/dnclab/results}"
-TORCH_CACHE="${TORCH_CACHE:-/home/dnclab/torch_cache}"
-HF_CACHE="${HF_CACHE:-/home/dnclab/hf_cache}"
-
-mkdir -p "${TORCH_CACHE}" "${HF_CACHE}"
 
 echo "============================================================"
 echo " run_all.sh — ViT-B/16 Tiny ImageNet (batch=128)"
@@ -28,10 +24,10 @@ echo " NODE_RANK   : ${NODE_RANK}"
 echo " MASTER_ADDR : ${MASTER_ADDR}"
 echo "============================================================"
 
-# ── 1. ViT baseline (no straggler) ───────────────────────────────────────────
+# # ── 1. ViT baseline (no straggler) ───────────────────────────────────────────
 # echo ""
 # echo ">>> [1/2] ViT-B/16 — BASELINE"
-# docker run --rm --gpus all --network host --cap-add NET_ADMIN --shm-size=4g \
+# docker run --rm --gpus all --network host --cap-add NET_ADMIN \
 #     -e NODE_RANK="${NODE_RANK}" \
 #     -e MASTER_ADDR="${MASTER_ADDR}" \
 #     -e MODE=baseline \
@@ -43,15 +39,13 @@ echo "============================================================"
 # ── 2. ViT straggler (tc + comp sleep) ───────────────────────────────────────
 echo ""
 echo ">>> [2/2] ViT-B/16 — STRAGGLER (tc + comp sleep, batch=128)"
-docker run --rm --gpus all --network host --cap-add NET_ADMIN --shm-size=4g \
+docker run --rm --gpus all --network host --cap-add NET_ADMIN \
     -e NODE_RANK="${NODE_RANK}" \
     -e MASTER_ADDR="${MASTER_ADDR}" \
     -e MODE=straggler \
-    -e BATCH_SIZE=64 \
+    -e BATCH_SIZE=128 \
     -v "${DATA_DIR}":/app/data_cache \
     -v "${RESULTS_DIR}":/app/results \
-    -v "${TORCH_CACHE}":/root/.cache/torch \
-    -v "${HF_CACHE}":/root/.cache/huggingface \
     adapcc_vit:latest
 
 echo ""
