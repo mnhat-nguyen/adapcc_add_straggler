@@ -43,7 +43,7 @@ docker run --rm --gpus all --network host --cap-add NET_ADMIN \
     -e NODE_RANK="${NODE_RANK}" \
     -e MASTER_ADDR="${MASTER_ADDR}" \
     -e MODE=straggler \
-    -e BATCH_SIZE=128 \
+    -e BATCH_SIZE=32 \
     -v "${DATA_DIR}":/app/data_cache \
     -v "${RESULTS_DIR}":/app/results \
     adapcc_vit:latest
