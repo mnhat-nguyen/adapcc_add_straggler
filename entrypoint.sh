@@ -1,15 +1,16 @@
 #!/bin/bash
 # =============================================================================
-# entrypoint.sh  --  BERT/SQuAD 1.1 with straggler injection
+# entrypoint.sh  --  ViT-B/16 on Tiny ImageNet with straggler injection
 # =============================================================================
 # Required:
 #   NODE_RANK    -- this node's rank (0-3)
 #   MASTER_ADDR  -- IP of world rank 0
 #
-# Optional (see config.py for all defaults):
+# Optional:
 #   MASTER_PORT  (default: 20015)
 #   MODE         straggler | baseline  (default: straggler)
 #   NCCL_SOCKET_IFNAME  (default: enp8s0)
+#   All training params read from config.py defaults if not set.
 # =============================================================================
 set -euo pipefail
 
@@ -69,4 +70,4 @@ exec torchrun \
     --master_port="${MASTER_PORT}" \
     --rdzv_backend=static \
     --rdzv_endpoint="${MASTER_ADDR}:${MASTER_PORT}" \
-    /app/train_bert_ddp.py
+    /app/train_vit_ddp.py

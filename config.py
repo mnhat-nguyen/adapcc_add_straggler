@@ -34,15 +34,15 @@ class AdapCCConfig:
     profile_freq:     int = field(default_factory=lambda: _env('PROFILE_FREQ',     500))
 
     # ── Model / Dataset ───────────────────────────────────────────────────────
-    model_name:  str = field(default_factory=lambda: _env('MODEL_NAME', 'resnet101'))
-    dataset:     str = field(default_factory=lambda: _env('DATASET',    'cifar10'))
+    model_name:  str = field(default_factory=lambda: _env('MODEL_NAME', 'vit_b_16'))
+    dataset:     str = field(default_factory=lambda: _env('DATASET',    'tiny_imagenet'))
     data_root:   str = field(default_factory=lambda: _env('DATA_ROOT',  './data_cache'))
     num_workers: int = field(default_factory=lambda: _env('NUM_WORKERS', 4))
 
     # ── Training ──────────────────────────────────────────────────────────────
-    epochs:       int   = field(default_factory=lambda: _env('EPOCHS',       100))
-    batch_size:   int   = field(default_factory=lambda: _env('BATCH_SIZE',   256))
-    lr:           float = field(default_factory=lambda: _env('LR',           0.05))
+    epochs:       int   = field(default_factory=lambda: _env('EPOCHS',       2))
+    batch_size:   int   = field(default_factory=lambda: _env('BATCH_SIZE',   64))
+    lr:           float = field(default_factory=lambda: _env('LR',           2e-5))
     momentum:     float = field(default_factory=lambda: _env('MOMENTUM',     0.9))
     weight_decay: float = field(default_factory=lambda: _env('WEIGHT_DECAY', 5e-4))
 
