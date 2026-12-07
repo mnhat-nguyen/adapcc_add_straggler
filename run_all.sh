@@ -25,16 +25,16 @@ echo " MASTER_ADDR : ${MASTER_ADDR}"
 echo "============================================================"
 
 # ── 1. ViT baseline (no straggler) ───────────────────────────────────────────
-echo ""
-echo ">>> [1/2] ViT-B/16 — BASELINE"
-docker run --rm --gpus all --network host --cap-add NET_ADMIN \
-    -e NODE_RANK="${NODE_RANK}" \
-    -e MASTER_ADDR="${MASTER_ADDR}" \
-    -e MODE=baseline \
-    -e BATCH_SIZE=128 \
-    -v "${DATA_DIR}":/app/data_cache \
-    -v "${RESULTS_DIR}":/app/results \
-    adapcc_vit:latest
+# echo ""
+# echo ">>> [1/2] ViT-B/16 — BASELINE"
+# docker run --rm --gpus all --network host --cap-add NET_ADMIN \
+#     -e NODE_RANK="${NODE_RANK}" \
+#     -e MASTER_ADDR="${MASTER_ADDR}" \
+#     -e MODE=baseline \
+#     -e BATCH_SIZE=128 \
+#     -v "${DATA_DIR}":/app/data_cache \
+#     -v "${RESULTS_DIR}":/app/results \
+#     adapcc_vit:latest
 
 # ── 2. ViT straggler (tc + comp sleep) ───────────────────────────────────────
 echo ""
