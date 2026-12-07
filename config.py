@@ -44,7 +44,7 @@ class AdapCCConfig:
     batch_size:   int   = field(default_factory=lambda: _env('BATCH_SIZE',   64))
     lr:           float = field(default_factory=lambda: _env('LR',           2e-5))
     momentum:     float = field(default_factory=lambda: _env('MOMENTUM',     0.9))
-    weight_decay: float = field(default_factory=lambda: _env('WEIGHT_DECAY', 5e-4))
+    weight_decay: float = field(default_factory=lambda: _env('WEIGHT_DECAY', 1e-2))
 
     # ── LR Schedule ───────────────────────────────────────────────────────────
     scheduler: str = field(default_factory=lambda: _env('SCHEDULER', 'cosine'))
